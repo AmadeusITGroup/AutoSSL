@@ -6,6 +6,7 @@ import re
 import tempfile
 import uuid
 import copy
+import subprocess
 
 # external packages
 from cryptography.hazmat.backends import default_backend
@@ -21,6 +22,10 @@ from . import credential, exception, util
 
 logger = logging.getLogger(__name__)
 
+BLUEPRINT_NAME_PATTERN = re.compile(
+    r'^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$'
+)
+
 
 class DataType(Enum):
     """list of data types supported"""
@@ -31,6 +36,20 @@ class DataType(Enum):
 
 
 class SslBlueprint(object):
+    @staticmethod
+    def validate_name(name):
+        if not isinstance(name, str):
+            raise exception.SslBlueprintInconsistency(
+                "Blueprint 'name' must be a string."
+            )
+        if len(name) > 255 or BLUEPRINT_NAME_PATTERN.fullmatch(name) is None:
+            raise exception.SslBlueprintInconsistency(
+                "Unsafe blueprint name {!r}: use only letters, digits, dots, "
+                "underscores, and hyphens, starting and ending with a letter "
+                "or digit.".format(name)
+            )
+        return name
+
     def __init__(self, yaml_path=None, global_config_path=None):
         """Blueprint representation of an SSL certificate
 
@@ -68,7 +87,7 @@ class SslBlueprint(object):
                 yaml.dump(data=blueprint_content, stream=consolidated_blueprint_file)
 
             # list of servers where certificate must be deployed
-            self.servers = self.expand_servers(blueprint_content.get('servers', []), global_config_content)
+            self.servers = self.expand_servers(blueprint_content.get('servers', []),global_config_content)
 
         else:
             self.consolidated_blueprint_path = self.blueprint_path
@@ -76,7 +95,7 @@ class SslBlueprint(object):
 
         # ## mandatory fields
         # name of certificate on server
-        self.name = blueprint_content.get('name')
+        self.name = self.validate_name(blueprint_content.get('name'))
 
         #########################
         # certificate information
@@ -643,10 +662,12 @@ def check_chain_of_trust(chain_of_trust, crt_path):
         bundle_path.write_bytes('\n'.join(chain_of_trust).encode('utf-8'))
 
         # verify directly with openssl as unable to find a way with cryptography module
-        if os.system('openssl verify -CAfile {} {}'.format(bundle_path, crt_path)) != 0:
+        result = subprocess.run(
+            ['openssl', 'verify', '-CAfile', str(bundle_path), str(crt_path)],
+            check=False)
+        if result.returncode != 0:
             raise exception.InvalidTrustChain(
                 "Certificate {} does not match CA certificate specified".format(crt_path.name))
-
 
 def is_domain_matching(domain_to_check, reference_domain, exact_match=False):
     r"""Check if a domain is matching another domain
